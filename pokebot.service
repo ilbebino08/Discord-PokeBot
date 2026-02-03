@@ -1,0 +1,14 @@
+[Unit]
+Description=Discord PokeBot
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/PokeBot
+ExecStart=/usr/bin/python3 /home/ubuntu/PokeBot/discord_poke_bot_v2.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
