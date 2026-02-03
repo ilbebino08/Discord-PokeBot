@@ -1,8 +1,10 @@
 {
   "language_name": "English 🇬🇧",
   "language_set": "✅ Language set to: **English**!",
-  "language_current": "🌐 Current language: **{lang}**",  
-  "cmd_poke_desc": "Poke a user in their voice channel",
+  "language_current": "🌐 Current language: **{lang}**",    "poked_by": "poked by",
+  "torturing": "torturing",
+  "cmd_set_server_language_desc": "Set server language for bot name and non-localizable content (admin only)",
+  "cmd_set_server_language_param": "Choose server language",  "cmd_poke_desc": "Poke a user in their voice channel",
   "cmd_poke_user": "The user to poke",
   "cmd_disable_poke_desc": "Disable pokes for a period of time",
   "cmd_disable_poke_duration": "Duration in minutes (default: 30)",
@@ -88,11 +90,6 @@
   "revoke_torture_success": "✅ Permission removed for {user}!",
   "revoke_torture_no_perm": "ℹ️ {user} doesn't have torture permission!",
   
-  "sync_commands_owner_only": "❌ Only the bot owner can use this command!",
-  "sync_commands_syncing": "🔄 Syncing...",
-  "sync_commands_success": "✅ Sync completed!\n• Server commands removed\n• Global: {count} commands\n\n⚠️ Restart Discord (Ctrl+R) to see changes!",
-  "sync_commands_error": "❌ Error: {error}",
-  
   "help_title": "🔔 Discord Poke Bot - Guide",
   "help_title_admin": "🔔 Discord Poke Bot - Guide [ADMIN]",
   "help_description": "Bot to poke your friends like on TeamSpeak!",
@@ -102,6 +99,6 @@
   "help_mode_spam": "**Spam**: Bot enters and exits 5 times (default)",
   "help_mode_torture": "**Torture**: Infinite spam until `/stop_torture` ⚠️",
   "help_notes": "ℹ️ Notes",
-  "help_notes_content": "• Anyone can poke anyone\n• Users with **Do Not Disturb** 🔴 status cannot be poked\n• If you're muted/deafened in a channel with others, you'll be moved to private\n• You can disable pokes globally or block specific users\n• Blocks can be temporary or permanent\n• Bot will be named 'poked by username' when joining\n• Pokes can run in parallel\n\n**🎙️ Dynamic PokeRooms:**\n• Use `/setup_pokeroom` to create the system\n• Join **➕ Nuovo poke room** to create a private room\n• Room is automatically deleted when you leave",
+  "help_notes_content": "• Anyone can poke anyone\n• Users with **Do Not Disturb** 🔴 status cannot be poked\n• If you're muted/deafened in a channel with others, you'll be moved to private\n• You can disable pokes globally or block specific users\n• Blocks can be temporary or permanent\n• Bot will be named 'poked by username' during poke, then returns to 'PokeBot'\n• Pokes can run in parallel\n\n**🎙️ Dynamic PokeRooms:**\n• Use `/setup_pokeroom` to create the system\n• Join **➕ Nuovo poke room** to create a private room\n• Room is automatically deleted when you leave",
   "help_admin_privileges": "\n\n**👑 Admin Privileges:**\n• Bypass blocks and DND\n• Can use torture\n• Manage torture permissions"
 }

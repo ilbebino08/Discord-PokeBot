@@ -1,8 +1,10 @@
 {
   "language_name": "Italiano 🇮🇹",
   "language_set": "✅ Lingua impostata su: **Italiano**!",
-  "language_current": "🌐 Lingua attuale: **{lang}**",  
-  "cmd_poke_desc": "Pokka un utente nella sua voice channel",
+  "language_current": "🌐 Lingua attuale: **{lang}**",    "poked_by": "pokkato da",
+  "torturing": "tortura",
+  "cmd_set_server_language_desc": "Imposta la lingua del server per il nome del bot e contenuti non localizzabili (solo admin)",
+  "cmd_set_server_language_param": "Scegli la lingua del server",  "cmd_poke_desc": "Pokka un utente nella sua voice channel",
   "cmd_poke_user": "L'utente da pokare",
   "cmd_disable_poke_desc": "Disabilita i poke per un periodo di tempo",
   "cmd_disable_poke_duration": "Durata in minuti (default: 30)",
@@ -88,11 +90,6 @@
   "revoke_torture_success": "✅ Permesso rimosso per {user}!",
   "revoke_torture_no_perm": "ℹ️ {user} non ha il permesso torture!",
   
-  "sync_commands_owner_only": "❌ Solo l'owner del bot può usare questo comando!",
-  "sync_commands_syncing": "🔄 Sincronizzazione in corso...",
-  "sync_commands_success": "✅ Sincronizzazione completata!\n• Comandi server rimossi\n• Globale: {count} comandi\n\n⚠️ Riavvia Discord (Ctrl+R) per vedere le modifiche!",
-  "sync_commands_error": "❌ Errore: {error}",
-  
   "help_title": "🔔 Discord Poke Bot - Guida",
   "help_title_admin": "🔔 Discord Poke Bot - Guida [ADMIN]",
   "help_description": "Bot per pokare i tuoi amici come su TeamSpeak!",
@@ -102,6 +99,6 @@
   "help_mode_spam": "**Spam**: Il bot entra ed esce 5 volte (default)",
   "help_mode_torture": "**Torture**: Spam infinito fino a `/stop_torture` ⚠️",
   "help_notes": "ℹ️ Note",
-  "help_notes_content": "• Chiunque può pokare chiunque\n• Gli utenti con status **Non disturbare** 🔴 non possono essere pokkati\n• Se sei mutato/sordato in un canale con altri, vieni spostato in privato\n• Puoi disabilitare i poke globalmente o bloccare utenti specifici\n• I blocchi possono essere temporanei o permanenti\n• Il bot si chiamerà 'poked by nomeutente' quando entra\n• I poke possono essere eseguiti in parallelo\n\n**🎙️ PokeRoom dinamiche:**\n• Usa `/setup_pokeroom` per creare il sistema\n• Entra in **➕ Nuovo poke room** per creare una stanza privata\n• La stanza viene eliminata automaticamente quando la lasci",
+  "help_notes_content": "• Chiunque può pokare chiunque\n• Gli utenti con status **Non disturbare** 🔴 non possono essere pokkati\n• Se sei mutato/sordato in un canale con altri, vieni spostato in privato\n• Puoi disabilitare i poke globalmente o bloccare utenti specifici\n• I blocchi possono essere temporanei o permanenti\n• Il bot si chiamerà 'poked by nomeutente' durante il poke, poi torna 'PokeBot'\n• I poke possono essere eseguiti in parallelo\n\n**🎙️ PokeRoom dinamiche:**\n• Usa `/setup_pokeroom` per creare il sistema\n• Entra in **➕ Nuovo poke room** per creare una stanza privata\n• La stanza viene eliminata automaticamente quando la lasci",
   "help_admin_privileges": "\n\n**👑 Privilegi Admin:**\n• Byppassi blocchi e DND\n• Puoi usare torture\n• Gestisci permessi torture"
 }

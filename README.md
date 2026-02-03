@@ -105,9 +105,9 @@ python discord_poke_bot_v2.py
 | Command | Description |
 |---------|-------------|
 | `/setup_pokeroom` | Create the PokeRoom system |
+| `/set_server_language` | Set server language for bot name (admin only) |
 | `/grant_torture @user` | Give torture permission to a user |
 | `/revoke_torture @user` | Remove torture permission |
-| `/sync_commands` | Force command sync (bot owner only) |
 
 ### Special Permission Commands
 | Command | Description |

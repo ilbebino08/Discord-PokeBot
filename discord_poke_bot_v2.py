@@ -24,6 +24,7 @@ POKE_STATUS_FILE = "poke_status.json"
 POKE_BLOCKS_FILE = "poke_blocks.json"
 TORTURE_PERMS_FILE = "torture_permissions.json"
 USER_LANGUAGES_FILE = "user_languages.json"
+GUILD_SETTINGS_FILE = "guild_settings.json"
 LANGUAGES_DIR = "languages"
 
 # Dizionario per tracciare i poke attivi (per supportare poke paralleli e torture)
@@ -61,6 +62,12 @@ poke_blocks_data = load_json(POKE_BLOCKS_FILE)  # {user_id: {blocked_user_id: {"
 torture_permissions = load_json(TORTURE_PERMS_FILE)  # {user_id: True}
 languages = load_languages()  # Tutte le traduzioni
 user_languages = load_json(USER_LANGUAGES_FILE)  # {user_id: "it" | "en"}
+guild_settings = load_json(GUILD_SETTINGS_FILE)  # {guild_id: {"language": "it"}}
+
+# Funzione per ottenere la lingua del server
+def get_guild_language(guild_id):
+    """Ottiene la lingua configurata per il server (default: italiano)"""
+    return guild_settings.get(str(guild_id), {}).get("language", "it")
 
 # Funzione per ottenere il testo tradotto
 def t(user_id, key, **kwargs):
@@ -252,6 +259,34 @@ async def set_language(interaction: discord.Interaction, language: app_commands.
     save_json(USER_LANGUAGES_FILE, user_languages)
     
     await interaction.response.send_message(t(user_id, "language_set"), ephemeral=True)
+
+# Comando per impostare la lingua dell'intero server (solo admin)
+@bot.tree.command(name="set_server_language", description="Set server language for bot name and non-localizable content (admin only)")
+@app_commands.describe(language="Choose server language")
+@app_commands.choices(language=[
+    app_commands.Choice(name="Italiano 🇮🇹", value="it"),
+    app_commands.Choice(name="English 🇬🇧", value="en")
+])
+async def set_server_language(interaction: discord.Interaction, language: app_commands.Choice[str]):
+    # Verifica permessi admin
+    if not interaction.user.guild_permissions.administrator:
+        await interaction.response.send_message("❌ Only administrators can change server language!", ephemeral=True)
+        return
+    
+    guild_id = str(interaction.guild.id)
+    
+    if guild_id not in guild_settings:
+        guild_settings[guild_id] = {}
+    
+    guild_settings[guild_id]["language"] = language.value
+    save_json(GUILD_SETTINGS_FILE, guild_settings)
+    
+    lang_names = {"it": "Italiano 🇮🇹", "en": "English 🇬🇧"}
+    await interaction.response.send_message(
+        f"✅ Server language set to **{lang_names.get(language.value, language.value)}**!\n"
+        f"This affects bot name and non-localizable content.",
+        ephemeral=True
+    )
 
 # Comando per bloccare un utente specifico
 @bot.tree.command(name="block_poke", description="Blocca i poke da un utente specifico")
@@ -531,7 +566,9 @@ async def poke(interaction: discord.Interaction, user: discord.User):
     
     # Cambia il nome del bot temporaneamente
     original_name = interaction.guild.me.nick
-    new_name = f"poked by {interaction.user.display_name}"
+    guild_lang = get_guild_language(interaction.guild.id)
+    poked_by_text = languages.get(guild_lang, {}).get("poked_by", "poked by")
+    new_name = f"{poked_by_text} {interaction.user.display_name}"
     
     try:
         await interaction.guild.me.edit(nick=new_name)
@@ -591,14 +628,24 @@ async def poke(interaction: discord.Interaction, user: discord.User):
                 await voice_client.disconnect()
                 await asyncio.sleep(0.2)
     
-    except discord.errors.ClientException:
+    except discord.errors.ClientException as e:
+        # Ripristina nome anche in caso di errore
+        try:
+            await interaction.guild.me.edit(nick="PokeBot")
+        except:
+            pass
         await interaction.followup.send("❌ Il bot è occupato. Riprova tra poco.", ephemeral=True)
     except Exception as e:
+        # Ripristina nome anche in caso di errore
+        try:
+            await interaction.guild.me.edit(nick="PokeBot")
+        except:
+            pass
         await interaction.followup.send(f"❌ Errore durante il poke: {str(e)}", ephemeral=True)
     finally:
-        # Ripristina il nome originale
+        # Ripristina il nome a PokeBot
         try:
-            await interaction.guild.me.edit(nick=original_name)
+            await interaction.guild.me.edit(nick="PokeBot")
         except:
             pass
         
@@ -860,49 +907,59 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
     # Funzione di torture infinita
     async def torture_loop():
         original_name = interaction.guild.me.nick
+        guild_lang = get_guild_language(interaction.guild.id)
+        torturing_text = languages.get(guild_lang, {}).get("torturing", "torturing")
         try:
-            await interaction.guild.me.edit(nick=f"💀 torturing {user.display_name}")
+            await interaction.guild.me.edit(nick=f"💀 {torturing_text} {user.display_name}")
         except:
             pass
         
         iteration = 0
-        while target_id in active_tortures:
-            try:
-                # Controlla se l'utente è ancora nel canale vocale
-                current_member = interaction.guild.get_member(user.id)
-                if not current_member or not current_member.voice or not current_member.voice.channel:
+        try:
+            while target_id in active_tortures:
+                try:
+                    # Controlla se l'utente è ancora nel canale vocale
+                    current_member = interaction.guild.get_member(user.id)
+                    if not current_member or not current_member.voice or not current_member.voice.channel:
+                        break
+                
+                    current_channel = current_member.voice.channel
+                except Exception as e:
+                    print(f"❌ Errore nel controllo del canale: {e}")
                     break
                 
-                current_channel = current_member.voice.channel
+                try:
+                    # Esegui un ciclo di poke
+                    for i in range(5):
+                        if target_id not in active_tortures:
+                            break
+                        voice_client = await current_channel.connect()
+                        await asyncio.sleep(0.3)
+                        await voice_client.disconnect()
+                        await asyncio.sleep(0.2)
+                    
+                    iteration += 1
+                    await asyncio.sleep(1)  # Pausa tra i cicli
                 
-                # Esegui un ciclo di poke
-                for i in range(5):
-                    if target_id not in active_tortures:
-                        break
-                    voice_client = await current_channel.connect()
-                    await asyncio.sleep(0.3)
-                    await voice_client.disconnect()
-                    await asyncio.sleep(0.2)
-                
-                iteration += 1
-                await asyncio.sleep(1)  # Pausa tra i cicli
-                
-            except discord.errors.ClientException:
-                await asyncio.sleep(2)  # Il bot è occupato, aspetta
-            except Exception as e:
-                print(f"❌ Errore nella torture loop: {e}")
-                await asyncio.sleep(2)
+                except discord.errors.ClientException:
+                    await asyncio.sleep(2)  # Il bot è occupato, aspetta
+                except Exception as e:
+                    print(f"❌ Errore nella torture loop: {e}")
+                    await asyncio.sleep(2)
         
-        # Cleanup
-        if target_id in active_tortures:
-            del active_tortures[target_id]
-        
-        try:
-            await interaction.guild.me.edit(nick=original_name)
-        except:
-            pass
-        
-        print(f"🛑 Torture terminata su {user.display_name} dopo {iteration} cicli")
+        except Exception as e:
+            print(f"❌ Errore critico nella torture: {e}")
+        finally:
+            # Cleanup garantito
+            if target_id in active_tortures:
+                del active_tortures[target_id]
+            
+            try:
+                await interaction.guild.me.edit(nick="PokeBot")
+            except:
+                pass
+            
+            print(f"🛑 Torture terminata su {user.display_name} dopo {iteration} cicli")
     
     # Avvia la torture in background
     task = asyncio.create_task(torture_loop())
@@ -948,35 +1005,6 @@ async def stop_torture(interaction: discord.Interaction, user: discord.User):
         await user.send(f"🛑 La torture è stata fermata da **{interaction.user.display_name}**!")
     except:
         pass
-
-# Comando admin per forzare la sincronizzazione (solo owner del bot)
-@bot.tree.command(name="sync_commands", description="[ADMIN] Forza la sincronizzazione dei comandi")
-async def sync_commands(interaction: discord.Interaction):
-    # Controlla se l'utente è l'owner del bot
-    app_info = await bot.application_info()
-    if interaction.user.id != app_info.owner.id:
-        await interaction.response.send_message("❌ Solo l'owner del bot può usare questo comando!", ephemeral=True)
-        return
-    
-    await interaction.response.send_message("🔄 Sincronizzazione in corso...", ephemeral=True)
-    
-    try:
-        # Rimuovi tutti i comandi del server
-        bot.tree.clear_commands(guild=interaction.guild)
-        await bot.tree.sync(guild=interaction.guild)
-        
-        # Sincronizza globalmente
-        synced_global = await bot.tree.sync()
-        
-        await interaction.followup.send(
-            f"✅ Sincronizzazione completata!\n"
-            f"• Comandi server rimossi\n"
-            f"• Globale: {len(synced_global)} comandi\n\n"
-            f"⚠️ Riavvia Discord (Ctrl+R) per vedere le modifiche!",
-            ephemeral=True
-        )
-    except Exception as e:
-        await interaction.followup.send(f"❌ Errore: {e}", ephemeral=True)
 
 # Avvia il bot
 if __name__ == "__main__":
