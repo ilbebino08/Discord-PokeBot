@@ -72,11 +72,11 @@ def t(user_id, key, **kwargs):
 # Funzione helper per ottenere localizzazioni dei comandi
 def get_localized_text(key):
     """Restituisce un dizionario con tutte le traduzioni disponibili per un testo"""
-    # Mapping codici lingua → discord.Locale
+    # Mapping codici lingua → discord.Locale (solo quelli che esistono)
     locale_map = {
         "it": discord.Locale.italian,
         "en": discord.Locale.american_english,
-        "es": discord.Locale.spanish,
+        "es": discord.Locale.spain_spanish,
         "fr": discord.Locale.french,
         "de": discord.Locale.german,
         "pt": discord.Locale.brazil_portuguese,
