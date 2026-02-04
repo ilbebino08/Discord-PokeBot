@@ -5,6 +5,8 @@ import asyncio
 import json
 import os
 from dotenv import load_dotenv
+from gtts import gTTS
+import tempfile
 
 # Carica le variabili d'ambiente dal file .env
 load_dotenv()
@@ -25,10 +27,11 @@ POKE_BLOCKS_FILE = "poke_blocks.json"
 TORTURE_PERMS_FILE = "torture_permissions.json"
 USER_LANGUAGES_FILE = "user_languages.json"
 GUILD_SETTINGS_FILE = "guild_settings.json"
+NICKNAMES_FILE = "nicknames.json"
 LANGUAGES_DIR = "languages"
 
 # Dizionario per tracciare i poke attivi (per supportare poke paralleli e torture)
-active_pokes = {}  # {user_id: task}
+active_pokes = {}  # {user_id: [tasks]} - lista per permettere poke multipli
 active_tortures = {}  # {user_id: task}
 
 # Carica o inizializza i dati
@@ -63,6 +66,7 @@ torture_permissions = load_json(TORTURE_PERMS_FILE)  # {user_id: True}
 languages = load_languages()  # Tutte le traduzioni
 user_languages = load_json(USER_LANGUAGES_FILE)  # {user_id: "it" | "en"}
 guild_settings = load_json(GUILD_SETTINGS_FILE)  # {guild_id: {"language": "it"}}
+user_nicknames = load_json(NICKNAMES_FILE)  # {user_id: "nickname"}
 
 # Funzione per ottenere la lingua del server
 def get_guild_language(guild_id):
@@ -75,6 +79,38 @@ def t(user_id, key, **kwargs):
     lang = user_languages.get(str(user_id), "it")  # Default: italiano
     text = languages.get(lang, {}).get(key, languages.get("it", {}).get(key, key))
     return text.format(**kwargs) if kwargs else text
+
+# Funzione per ottenere il nome dell'utente (soprannome o display_name)
+def get_user_name(user):
+    """Ottiene il soprannome personalizzato o il display_name dell'utente"""
+    user_id = str(user.id)
+    return user_nicknames.get(user_id, user.display_name)
+
+# Task per controllare periodicamente il nickname del bot
+async def nickname_checker():
+    """Controlla ogni 5 minuti che il bot abbia il nickname corretto"""
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            for guild in bot.guilds:
+                # Controlla se ci sono poke o torture attivi
+                has_active_operations = bool(active_pokes or active_tortures)
+                
+                # Se non ci sono operazioni attive, ripristina il nome
+                if not has_active_operations:
+                    try:
+                        if guild.me.nick != "Poke Bot":
+                            await guild.me.edit(nick="Poke Bot")
+                            print(f"🔄 Nickname ripristinato su {guild.name}")
+                    except discord.Forbidden:
+                        pass  # Ignora se non ha permessi
+                    except Exception as e:
+                        print(f"⚠️ Errore ripristino nickname su {guild.name}: {e}")
+        except Exception as e:
+            print(f"❌ Errore nel nickname checker: {e}")
+        
+        # Aspetta 5 minuti prima del prossimo controllo
+        await asyncio.sleep(300)
 
 # Funzione helper per ottenere localizzazioni dei comandi
 def get_localized_text(key):
@@ -122,6 +158,9 @@ async def on_ready():
     # Mostra i server a cui è connesso
     for guild in bot.guilds:
         print(f'   - {guild.name} (ID: {guild.id})')
+    
+    # Avvia il task di controllo nickname
+    bot.loop.create_task(nickname_checker())
     
     # Applica localizzazioni automatiche a tutti i comandi
     print('\n🌐 Applicazione localizzazioni comandi...')
@@ -207,8 +246,8 @@ async def on_voice_state_update(member, before, after):
                 print(f"❌ Errore nell'eliminazione PokeRoom: {e}")
 
 # Comando per disabilitare i poke
-@bot.tree.command(name="disable_poke", description="Disabilita i poke per un periodo di tempo")
-@app_commands.describe(duration="Durata in minuti (default: 30)")
+@bot.tree.command(name="disable_poke", description="Disable pokes")
+@app_commands.describe(duration="Duration in minutes")
 async def disable_poke(interaction: discord.Interaction, duration: int = 30):
     user_id = str(interaction.user.id)
     
@@ -235,7 +274,7 @@ async def disable_poke(interaction: discord.Interaction, duration: int = 30):
     )
 
 # Comando per riabilitare i poke
-@bot.tree.command(name="enable_poke", description="Riabilita i poke immediatamente")
+@bot.tree.command(name="enable_poke", description="Enable pokes")
 async def enable_poke(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     
@@ -260,9 +299,43 @@ async def set_language(interaction: discord.Interaction, language: app_commands.
     
     await interaction.response.send_message(t(user_id, "language_set"), ephemeral=True)
 
+# Comando per impostare il soprannome personalizzato
+@bot.tree.command(name="set_nickname", description="Set nickname")
+@app_commands.describe(nickname="Nickname to use")
+async def set_nickname(interaction: discord.Interaction, nickname: str = None):
+    user_id = str(interaction.user.id)
+    
+    if nickname is None or nickname.strip() == "":
+        # Rimuovi il soprannome
+        if user_id in user_nicknames:
+            del user_nicknames[user_id]
+            save_json(NICKNAMES_FILE, user_nicknames)
+            await interaction.response.send_message(t(user_id, "nickname_removed"), ephemeral=True)
+        else:
+            await interaction.response.send_message(t(user_id, "nickname_not_set"), ephemeral=True)
+        return
+    
+    # Valida il soprannome
+    if len(nickname) > 32:
+        await interaction.response.send_message(t(user_id, "nickname_too_long"), ephemeral=True)
+        return
+    
+    if len(nickname) < 2:
+        await interaction.response.send_message(t(user_id, "nickname_too_short"), ephemeral=True)
+        return
+    
+    # Salva il soprannome
+    user_nicknames[user_id] = nickname.strip()
+    save_json(NICKNAMES_FILE, user_nicknames)
+    
+    await interaction.response.send_message(
+        t(user_id, "nickname_set", nickname=nickname.strip()),
+        ephemeral=True
+    )
+
 # Comando per impostare la lingua dell'intero server (solo admin)
-@bot.tree.command(name="set_server_language", description="Set server language for bot name and non-localizable content (admin only)")
-@app_commands.describe(language="Choose server language")
+@bot.tree.command(name="set_server_language", description="Set server language")
+@app_commands.describe(language="Language")
 @app_commands.choices(language=[
     app_commands.Choice(name="Italiano 🇮🇹", value="it"),
     app_commands.Choice(name="English 🇬🇧", value="en")
@@ -289,17 +362,17 @@ async def set_server_language(interaction: discord.Interaction, language: app_co
     )
 
 # Comando per bloccare un utente specifico
-@bot.tree.command(name="block_poke", description="Blocca i poke da un utente specifico")
+@bot.tree.command(name="block_poke", description="Block pokes")
 @app_commands.describe(
-    user="L'utente da bloccare",
-    duration="Durata in minuti (lascia vuoto per blocco permanente)"
+    user="User to block",
+    duration="Duration"
 )
 async def block_poke(interaction: discord.Interaction, user: discord.User, duration: int = None):
     user_id = str(interaction.user.id)
     blocked_id = str(user.id)
     
     if user_id == blocked_id:
-        await interaction.response.send_message("❌ Non puoi bloccare te stesso!", ephemeral=True)
+        await interaction.response.send_message(t(user_id, "block_poke_self"), ephemeral=True)
         return
     
     if user_id not in poke_blocks_data:
@@ -310,10 +383,10 @@ async def block_poke(interaction: discord.Interaction, user: discord.User, durat
     
     if duration is not None:
         if duration < 1:
-            await interaction.response.send_message("❌ La durata deve essere almeno 1 minuto!", ephemeral=True)
+            await interaction.response.send_message(t(user_id, "block_poke_min_duration"), ephemeral=True)
             return
         if duration > 43200:  # Max 30 giorni
-            await interaction.response.send_message("❌ La durata massima è 43200 minuti (30 giorni)!", ephemeral=True)
+            await interaction.response.send_message(t(user_id, "block_poke_max_duration"), ephemeral=True)
             return
         until_timestamp = time.time() + (duration * 60)
     
@@ -322,26 +395,25 @@ async def block_poke(interaction: discord.Interaction, user: discord.User, durat
     
     if duration:
         await interaction.response.send_message(
-            f"🚫 Hai bloccato i poke da {user.display_name} per **{duration} minuti**!",
+            t(user_id, "block_poke_success_temp", user=user.display_name, duration=duration),
             ephemeral=True
         )
     else:
         await interaction.response.send_message(
-            f"🚫 Hai bloccato i poke da {user.display_name} **permanentemente**!\n"
-            f"Usa `/unblock_poke` per sbloccarlo.",
+            t(user_id, "block_poke_success_perm", user=user.display_name),
             ephemeral=True
         )
 
 # Comando per sbloccare un utente specifico
-@bot.tree.command(name="unblock_poke", description="Sblocca i poke da un utente specifico")
-@app_commands.describe(user="L'utente da sbloccare")
+@bot.tree.command(name="unblock_poke", description="Unblock pokes")
+@app_commands.describe(user="User to unblock")
 async def unblock_poke(interaction: discord.Interaction, user: discord.User):
     user_id = str(interaction.user.id)
     blocked_id = str(user.id)
     
     if user_id not in poke_blocks_data or blocked_id not in poke_blocks_data[user_id]:
         await interaction.response.send_message(
-            f"ℹ️ {user.display_name} non è nella tua lista blocchi!",
+            t(user_id, "unblock_poke_not_blocked", user=user.display_name),
             ephemeral=True
         )
         return
@@ -352,17 +424,17 @@ async def unblock_poke(interaction: discord.Interaction, user: discord.User):
     save_json(POKE_BLOCKS_FILE, poke_blocks_data)
     
     await interaction.response.send_message(
-        f"✅ Hai sbloccato i poke da {user.display_name}!",
+        t(user_id, "unblock_poke_success", user=user.display_name),
         ephemeral=True
     )
 
 # Comando per vedere la lista blocchi
-@bot.tree.command(name="blocked_list", description="Mostra gli utenti che hai bloccato")
+@bot.tree.command(name="blocked_list", description="Blocked list")
 async def blocked_list(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     
     if user_id not in poke_blocks_data or not poke_blocks_data[user_id]:
-        await interaction.response.send_message("📋 Non hai bloccato nessuno!", ephemeral=True)
+        await interaction.response.send_message(t(user_id, "blocked_list_empty"), ephemeral=True)
         return
     
     import time
@@ -380,10 +452,10 @@ async def blocked_list(interaction: discord.Interaction):
         try:
             user = await bot.fetch_user(int(blocked_id))
             if until is None:
-                blocked.append(f"• {user.display_name} - **Permanente**")
+                blocked.append(f"• {user.display_name} - **{t(user_id, 'blocked_list_permanent')}**")
             else:
                 remaining = int((until - time.time()) / 60)
-                blocked.append(f"• {user.display_name} - **{remaining} minuti**")
+                blocked.append(f"• {user.display_name} - **{remaining} {t(user_id, 'cmd_disable_poke_duration').split('(')[0].strip().lower()}**")
         except:
             blocked.append(f"• Utente ID: {blocked_id} (non trovato)")
     
@@ -396,23 +468,23 @@ async def blocked_list(interaction: discord.Interaction):
         save_json(POKE_BLOCKS_FILE, poke_blocks_data)
     
     if not blocked:
-        await interaction.response.send_message("📋 Non hai blocchi attivi!", ephemeral=True)
+        await interaction.response.send_message(t(user_id, "blocked_list_no_active"), ephemeral=True)
         return
     
     embed = discord.Embed(
-        title="🚫 Utenti bloccati",
+        title=t(user_id, "blocked_list_title"),
         description="\n".join(blocked),
         color=discord.Color.red()
     )
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 # Comando per vedere lo stato dei poke
-@bot.tree.command(name="poke_status", description="Mostra lo stato dei tuoi poke")
+@bot.tree.command(name="poke_status", description="Poke status")
 async def poke_status_cmd(interaction: discord.Interaction):
     user_id = str(interaction.user.id)
     
     if user_id not in poke_status_data:
-        await interaction.response.send_message("🔔 I tuoi poke sono **abilitati**!", ephemeral=True)
+        await interaction.response.send_message(t(user_id, "poke_status_enabled"), ephemeral=True)
         return
     
     import time
@@ -424,34 +496,35 @@ async def poke_status_cmd(interaction: discord.Interaction):
             # Rimuovi lo stato scaduto
             del poke_status_data[user_id]
             save_json(POKE_STATUS_FILE, poke_status_data)
-            await interaction.response.send_message("🔔 I tuoi poke sono **abilitati**!", ephemeral=True)
+            await interaction.response.send_message(t(user_id, "poke_status_enabled"), ephemeral=True)
         else:
             await interaction.response.send_message(
-                f"🔕 I tuoi poke sono **disabilitati**!\n"
-                f"Tempo rimanente: **{remaining} minuti**",
+                t(user_id, "poke_status_disabled", minutes=remaining),
                 ephemeral=True
             )
     else:
-        await interaction.response.send_message("🔔 I tuoi poke sono **abilitati**!", ephemeral=True)
+        await interaction.response.send_message(t(user_id, "poke_status_enabled"), ephemeral=True)
 
 # Comando per impostare la preferenza di poke
-@bot.tree.command(name="poke_preference", description="Imposta come vuoi essere pokkato")
-@app_commands.describe(mode="Scegli il tipo di poke che preferisci")
+@bot.tree.command(name="poke_preference", description="Poke preference")
+@app_commands.describe(mode="Mode")
 @app_commands.choices(mode=[
     app_commands.Choice(name="Singolo (entra una volta)", value="single"),
-    app_commands.Choice(name="Spam (entra ed esce più volte)", value="spam")
+    app_commands.Choice(name="Spam (entra ed esce più volte)", value="spam"),
+    app_commands.Choice(name="TTS (messaggio vocale)", value="tts")
 ])
 async def poke_preference(interaction: discord.Interaction, mode: app_commands.Choice[str]):
     user_id = str(interaction.user.id)
     preferences_data[user_id] = mode.value
     save_json(PREFERENCES_FILE, preferences_data)
     
-    mode_text = "Singolo (una volta)" if mode.value == "single" else "Spam (entra ed esce)"
-    await interaction.response.send_message(f"✅ Preferenza poke impostata su: **{mode_text}**", ephemeral=True)
+    mode_keys = {"single": "poke_mode_single", "spam": "poke_mode_spam", "tts": "poke_mode_tts"}
+    mode_key = mode_keys.get(mode.value, "poke_mode_spam")
+    await interaction.response.send_message(t(user_id, "poke_preference_set", mode=t(user_id, mode_key)), ephemeral=True)
 
 # Comando principale per pokare
-@bot.tree.command(name="poke", description="Poke a user in their voice channel")
-@app_commands.describe(user="The user to poke")
+@bot.tree.command(name="poke", description="Poke user")
+@app_commands.describe(user="User")
 async def poke(interaction: discord.Interaction, user: discord.User):
     poker_id = str(interaction.user.id)
     target_id = str(user.id)
@@ -511,21 +584,20 @@ async def poke(interaction: discord.Interaction, user: discord.User):
     # Trova il membro nel server
     member = interaction.guild.get_member(user.id)
     if not member:
-        await interaction.response.send_message(f"❌ {user.display_name} non è in questo server!", ephemeral=True)
+        await interaction.response.send_message(t(poker_id, "poke_user_not_in_server", user=user.display_name), ephemeral=True)
         return
     
     # Controlla se l'utente ha lo status "Non disturbare" (solo se non è admin)
     if not is_admin and member.status == discord.Status.dnd:
         await interaction.response.send_message(
-            f"🔴 {user.display_name} è impostato su **Non disturbare**!\n"
-            f"Non può essere pokkato in questo momento.",
+            t(poker_id, "poke_user_dnd", user=user.display_name),
             ephemeral=True
         )
         return
     
     # Controlla se è in una voice channel
     if not member.voice or not member.voice.channel:
-        await interaction.response.send_message(f"❌ {user.display_name} non è in un canale vocale!", ephemeral=True)
+        await interaction.response.send_message(t(poker_id, "poke_user_not_in_voice", user=user.display_name), ephemeral=True)
         return
     
     target_channel = member.voice.channel
@@ -559,129 +631,226 @@ async def poke(interaction: discord.Interaction, user: discord.User):
         except Exception as e:
             print(f"⚠️  Non è stato possibile creare canale privato: {e}")
     
-    # Ottieni la preferenza dell'utente target (default: spam)
-    preference = preferences_data.get(target_id, "spam")
+    # Ottieni la preferenza dell'utente target (default: tts)
+    preference = preferences_data.get(target_id, "tts")
     
-    await interaction.response.send_message(f"🔔 Poking {user.display_name}...", ephemeral=True)
+    # Ottieni i nomi da usare
+    poker_name = get_user_name(interaction.user)  # Nickname per chi pokka
+    target_name = get_user_name(user)  # Nickname per il TTS
+    
+    await interaction.response.send_message(t(poker_id, "poke_poking", user=user.display_name), ephemeral=True)
     
     # Cambia il nome del bot temporaneamente
     original_name = interaction.guild.me.nick
     guild_lang = get_guild_language(interaction.guild.id)
     poked_by_text = languages.get(guild_lang, {}).get("poked_by", "poked by")
-    new_name = f"{poked_by_text} {interaction.user.display_name}"
+    new_name = f"{poked_by_text} {poker_name}"
     
     try:
         await interaction.guild.me.edit(nick=new_name)
-    except:
-        pass  # Ignora se non ha i permessi
+        print(f"🔄 Nome bot cambiato in '{new_name}'")
+    except Exception as e:
+        print(f"⚠️ Errore nel cambiare nome bot: {e}")
     
     # Salva il canale originale per riportare l'utente
     original_channel = member.voice.channel if should_move_back else None
     
-    try:
-        # Invia messaggio privato all'utente pokkato
+    # Crea un task per il poke in modo che possa essere eseguito in parallelo
+    async def execute_poke():
+        print(f"🎯 Inizio esecuzione poke su {target_name} da {poker_name}")
         try:
-            await user.send(f"👉 Sei stato pokkato da **{interaction.user.display_name}**!")
-        except discord.Forbidden:
-            # L'utente ha i DM disabilitati
-            pass
-        except Exception:
-            pass
-        
-        # Trova il canale testuale associato alla voice channel (se esiste)
-        text_channel = None
-        # Cerca un canale testuale con lo stesso nome o nella stessa categoria
-        if target_channel.category:
-            for channel in target_channel.category.text_channels:
-                if channel.name.lower() == target_channel.name.lower() or \
-                   channel.name.lower().replace('-', '') == target_channel.name.lower().replace('-', ''):
-                    text_channel = channel
-                    break
-        
-        # Se non trovato, usa il primo canale testuale della categoria
-        if not text_channel and target_channel.category:
-            text_channels = target_channel.category.text_channels
-            if text_channels:
-                text_channel = text_channels[0]
-        
-        # Invia messaggio nella chat testuale
-        if text_channel:
+            # Invia messaggio privato all'utente pokkato
             try:
-                await text_channel.send(f"👉 **{user.display_name}** è stato pokkato da **{interaction.user.display_name}**!")
+                await user.send(t(target_id, "poke_dm_message", poker=poker_name))
             except discord.Forbidden:
-                # Il bot non ha permessi per scrivere
+                # L'utente ha i DM disabilitati
                 pass
             except Exception:
                 pass
+            
+            # Trova il canale testuale associato alla voice channel (se esiste)
+            text_channel = None
+            # Cerca un canale testuale con lo stesso nome o nella stessa categoria
+            if target_channel.category:
+                for channel in target_channel.category.text_channels:
+                    if channel.name.lower() == target_channel.name.lower() or \
+                       channel.name.lower().replace('-', '') == target_channel.name.lower().replace('-', ''):
+                        text_channel = channel
+                        break
+            
+            # Se non trovato, usa il primo canale testuale della categoria
+            if not text_channel and target_channel.category:
+                text_channels = target_channel.category.text_channels
+                if text_channels:
+                    text_channel = text_channels[0]
+            
+            # Invia messaggio nella chat testuale
+            if text_channel:
+                try:
+                    await text_channel.send(t(target_id, "poke_chat_message", user=target_name, poker=poker_name))
+                except discord.Forbidden:
+                    # Il bot non ha permessi per scrivere
+                    pass
+                except Exception:
+                    pass
+            
+            if preference == "single":
+                # Modalità singola: entra una volta
+                # Verifica che l'utente sia ancora connesso
+                current_member = interaction.guild.get_member(user.id)
+                if current_member and current_member.voice and current_member.voice.channel:
+                    voice_client = await target_channel.connect()
+                    await asyncio.sleep(0.5)
+                    await voice_client.disconnect()
+                else:
+                    print(f"⚠️ {user.display_name} si è disconnesso durante il poke")
+            
+            elif preference == "tts":
+                # Modalità TTS: entra e dice vocalmente chi ha pokkato
+                current_member = interaction.guild.get_member(user.id)
+                if current_member and current_member.voice and current_member.voice.channel:
+                    try:
+                        # Ottieni la lingua dell'utente target per il TTS
+                        target_lang = user_languages.get(target_id, "it")
+                        lang_code = "it" if target_lang == "it" else "en"
+                        
+                        # Genera il messaggio TTS
+                        tts_text = t(target_id, "tts_message", poker=poker_name)
+                        
+                        # Crea file audio temporaneo
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_file:
+                            tts_path = tmp_file.name
+                        
+                        # Genera TTS con velocità aumentata usando tld
+                        # tld='com.au' fornisce una voce più veloce e naturale
+                        tts = gTTS(text=tts_text, lang=lang_code, slow=False, tld='com.au')
+                        tts.save(tts_path)
+                        
+                        # Connetti e riproduci
+                        voice_client = await target_channel.connect()
+                        audio_source = discord.FFmpegPCMAudio(tts_path)
+                        voice_client.play(audio_source)
+                        
+                        # Aspetta che finisca la riproduzione
+                        while voice_client.is_playing():
+                            await asyncio.sleep(0.1)
+                        
+                        await voice_client.disconnect()
+                        
+                        # Elimina il file temporaneo
+                        try:
+                            os.remove(tts_path)
+                        except:
+                            pass
+                    except Exception as e:
+                        print(f"❌ Errore durante TTS: {e}")
+                        # Fallback: modalità singola
+                        try:
+                            voice_client = await target_channel.connect()
+                            await asyncio.sleep(0.5)
+                            await voice_client.disconnect()
+                        except:
+                            pass
+                else:
+                    print(f"⚠️ {user.display_name} si è disconnesso durante il poke")
+            
+            else:  # spam
+                # Modalità spam: entra ed esce 5 volte
+                for i in range(5):
+                    # Verifica che l'utente sia ancora connesso prima di ogni ciclo
+                    current_member = interaction.guild.get_member(user.id)
+                    if not current_member or not current_member.voice or not current_member.voice.channel:
+                        print(f"⚠️ {user.display_name} si è disconnesso durante il poke (ciclo {i+1})")
+                        break
+                    
+                    voice_client = await target_channel.connect()
+                    await asyncio.sleep(0.3)
+                    await voice_client.disconnect()
+                    await asyncio.sleep(0.2)
         
-        if preference == "single":
-            # Modalità singola: entra una volta
-            voice_client = await target_channel.connect()
+        except discord.errors.ClientException as e:
+            print(f"⚠️ Bot occupato durante poke: {e}")
+        except Exception as e:
+            print(f"❌ Errore durante poke: {e}")
+        finally:
+            # Aspetta un momento per assicurarsi che il poke sia completato
             await asyncio.sleep(0.5)
-            await voice_client.disconnect()
-        
-        else:  # spam
-            # Modalità spam: entra ed esce 5 volte
-            for i in range(5):
-                voice_client = await target_channel.connect()
-                await asyncio.sleep(0.3)
-                await voice_client.disconnect()
-                await asyncio.sleep(0.2)
+            
+            print(f"🧹 Finally block eseguito per poke su {target_name}")
+            
+            # Ottieni il task corrente per poterlo identificare e rimuovere
+            current_task = asyncio.current_task()
+            
+            # Rimuovi il task corrente dalla lista dei poke attivi
+            if target_id in active_pokes:
+                # Rimuovi QUESTO task specifico dalla lista
+                active_pokes[target_id] = [t for t in active_pokes[target_id] if t != current_task]
+                if not active_pokes[target_id]:
+                    del active_pokes[target_id]
+            
+            # Ripristina il nome solo se non ci sono altri poke attivi su questo utente E non ci sono torture attive
+            has_active_pokes = target_id in active_pokes and active_pokes[target_id]
+            has_active_torture = target_id in active_tortures
+            
+            print(f"📊 Stato: active_pokes={has_active_pokes}, active_torture={has_active_torture}")
+            
+            if not has_active_pokes and not has_active_torture:
+                try:
+                    await interaction.guild.me.edit(nick="Poke Bot")
+                    print(f"🔄 Nome bot ripristinato a 'Poke Bot'")
+                except Exception as e:
+                    print(f"⚠️ Errore nel ripristinare nome bot: {e}")
+                
+                # Aggiorna il messaggio per confermare il completamento
+                try:
+                    await interaction.edit_original_response(content=t(poker_id, "poke_completed", user=user.display_name))
+                except Exception as e:
+                    print(f"⚠️ Errore nell'aggiornare messaggio: {e}")
+                
+            else:
+                print(f"⏭️ Nome bot NON ripristinato (ci sono operazioni attive)")
+                
+                # Riporta l'utente nel canale originale se era stato spostato
+                if should_move_back and original_channel:
+                    try:
+                        await member.move_to(original_channel)
+                    except:
+                        pass
+                
+                # Elimina il canale temporaneo
+                if temp_channel:
+                    try:
+                        await asyncio.sleep(1)  # Aspetta un attimo prima di eliminare
+                        await temp_channel.delete(reason="Poke completato")
+                    except:
+                        pass
     
-    except discord.errors.ClientException as e:
-        # Ripristina nome anche in caso di errore
-        try:
-            await interaction.guild.me.edit(nick="PokeBot")
-        except:
-            pass
-        await interaction.followup.send("❌ Il bot è occupato. Riprova tra poco.", ephemeral=True)
-    except Exception as e:
-        # Ripristina nome anche in caso di errore
-        try:
-            await interaction.guild.me.edit(nick="PokeBot")
-        except:
-            pass
-        await interaction.followup.send(f"❌ Errore durante il poke: {str(e)}", ephemeral=True)
-    finally:
-        # Ripristina il nome a PokeBot
-        try:
-            await interaction.guild.me.edit(nick="PokeBot")
-        except:
-            pass
-        
-        # Riporta l'utente nel canale originale se era stato spostato
-        if should_move_back and original_channel:
-            try:
-                await member.move_to(original_channel)
-            except:
-                pass
-        
-        # Elimina il canale temporaneo
-        if temp_channel:
-            try:
-                await asyncio.sleep(1)  # Aspetta un attimo prima di eliminare
-                await temp_channel.delete(reason="Poke completato")
-            except:
-                pass
+    # Aggiungi il task alla lista dei poke attivi
+    task = asyncio.create_task(execute_poke())
+    if target_id not in active_pokes:
+        active_pokes[target_id] = []
+    active_pokes[target_id].append(task)
 
 # Comando per configurare il sistema PokeRoom
-@bot.tree.command(name="setup_pokeroom", description="[ADMIN] Crea la categoria e il canale per le PokeRoom")
+@bot.tree.command(name="setup_pokeroom", description="Setup PokeRoom")
 async def setup_pokeroom(interaction: discord.Interaction):
     # Verifica che l'utente sia admin
     if not interaction.user.guild_permissions.administrator:
-        await interaction.response.send_message("❌ Solo gli admin possono usare questo comando!", ephemeral=True)
+        user_id = str(interaction.user.id)
+        await interaction.response.send_message(t(user_id, "setup_pokeroom_admin_only"), ephemeral=True)
         return
     
+    user_id = str(interaction.user.id)
     guild = interaction.guild
-    await interaction.response.send_message("🔄 Creazione sistema PokeRoom in corso...", ephemeral=True)
+    await interaction.response.send_message(t(user_id, "setup_pokeroom_creating"), ephemeral=True)
     
     try:
         # Controlla se esiste già una categoria "PokeMe" o il canale
         existing_channel = discord.utils.get(guild.voice_channels, name="➕ Nuovo poke room")
         if existing_channel:
+            category_name = existing_channel.category.name if existing_channel.category else 'nessuna categoria'
             await interaction.followup.send(
-                f"⚠️  Il canale esiste già in {existing_channel.category.name if existing_channel.category else 'nessuna categoria'}!\n"
-                f"Puoi usarlo direttamente.",
+                t(user_id, "setup_pokeroom_exists", category=category_name),
                 ephemeral=True
             )
             return
@@ -702,34 +871,30 @@ async def setup_pokeroom(interaction: discord.Interaction):
         )
         
         await interaction.followup.send(
-            f"✅ Sistema PokeRoom configurato con successo!\n\n"
-            f"📂 Categoria: **{category.name}**\n"
-            f"🎙️ Canale: **{new_channel.name}**\n\n"
-            f"Gli utenti possono ora entrare nel canale per creare stanze private!",
+            t(user_id, "setup_pokeroom_success", category=category.name, channel=new_channel.name),
             ephemeral=True
         )
         
     except discord.Forbidden:
         await interaction.followup.send(
-            "❌ Non ho i permessi necessari!\n"
-            "Assicurati che il bot abbia i permessi:\n"
-            "• Manage Channels\n"
-            "• Move Members",
+            t(user_id, "setup_pokeroom_no_perms"),
             ephemeral=True
         )
     except Exception as e:
-        await interaction.followup.send(f"❌ Errore durante la configurazione: {str(e)}", ephemeral=True)
+        await interaction.followup.send(t(user_id, "setup_pokeroom_error", error=str(e)), ephemeral=True)
 
 # Comando di aiuto (versione dinamica per admin e utenti normali)
-@bot.tree.command(name="poke_help", description="Mostra come usare il bot")
+@bot.tree.command(name="poke_help", description="Help")
 async def poke_help(interaction: discord.Interaction):
     is_admin = interaction.user.guild_permissions.administrator
     user_id = str(interaction.user.id)
     has_torture_perm = is_admin or user_id in torture_permissions
     
+    title = t(user_id, "help_title_admin") if is_admin else t(user_id, "help_title")
+    
     embed = discord.Embed(
-        title="🔔 Discord Poke Bot - Guida" + (" [ADMIN]" if is_admin else ""),
-        description="Bot per pokare i tuoi amici come su TeamSpeak!",
+        title=title,
+        description=t(user_id, "help_description"),
         color=discord.Color.gold() if is_admin else discord.Color.green()
     )
     
@@ -737,6 +902,7 @@ async def poke_help(interaction: discord.Interaction):
     commands_text = (
         "`/poke @utente` - Pokka un utente\n"
         "`/poke_preference` - Imposta come vuoi essere pokkato\n"
+        "`/set_nickname [nome]` - Imposta il tuo soprannome per i poke\n"
         "`/disable_poke [minuti]` - Disabilita i poke temporaneamente\n"
         "`/enable_poke` - Riabilita i poke subito\n"
         "`/block_poke @utente [minuti]` - Blocca un utente\n"
@@ -762,45 +928,33 @@ async def poke_help(interaction: discord.Interaction):
     
     commands_text += "`/poke_help` - Mostra questa guida"
     
-    embed.add_field(name="📝 Comandi", value=commands_text, inline=False)
+    embed.add_field(name=t(user_id, "help_commands"), value=commands_text, inline=False)
+    
+    modes_value = f"{t(user_id, 'help_mode_single')}\n{t(user_id, 'help_mode_spam')}\n{t(user_id, 'help_mode_tts')}"
+    if has_torture_perm:
+        modes_value += f"\n{t(user_id, 'help_mode_torture')}"
     
     embed.add_field(
-        name="🎯 Modalità Poke",
-        value=(
-            "**Singolo**: Il bot entra una volta nella tua VC\n"
-            "**Spam**: Il bot entra ed esce 5 volte (default)\n"
-            + ("**Torture**: Spam infinito fino a `/stop_torture` ⚠️" if has_torture_perm else "")
-        ),
+        name=t(user_id, "help_modes"),
+        value=modes_value,
         inline=False
     )
     
-    notes = (
-        "• Chiunque può pokare chiunque\n"
-        "• Gli utenti con status **Non disturbare** 🔴 non possono essere pokkati\n"
-        "• Se sei mutato/sordato in un canale con altri, vieni spostato in privato\n"
-        "• Puoi disabilitare i poke globalmente o bloccare utenti specifici\n"
-        "• I blocchi possono essere temporanei o permanenti\n"
-        "• Il bot si chiamerà 'poked by nomeutente' quando entra\n"
-        "• I poke possono essere eseguiti in parallelo\n\n"
-        "**🎙️ PokeRoom dinamiche:**\n"
-        "• Usa `/setup_pokeroom` per creare il sistema\n"
-        "• Entra in **➕ Nuovo poke room** per creare una stanza privata\n"
-        "• La stanza viene eliminata automaticamente quando la lasci"
-    )
-    
+    notes = t(user_id, "help_notes_content")
     if is_admin:
-        notes += "\n\n**👑 Privilegi Admin:**\n• Byppassi blocchi e DND\n• Puoi usare torture\n• Gestisci permessi torture"
+        notes += t(user_id, "help_admin_privileges")
     
-    embed.add_field(name="ℹ️ Note", value=notes, inline=False)
+    embed.add_field(name=t(user_id, "help_notes"), value=notes, inline=False)
     
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 # Comando per dare permessi torture
-@bot.tree.command(name="grant_torture", description="[ADMIN] Concedi il permesso di usare poketorture")
-@app_commands.describe(user="L'utente a cui dare il permesso")
+@bot.tree.command(name="grant_torture", description="Grant torture")
+@app_commands.describe(user="User")
 async def grant_torture(interaction: discord.Interaction, user: discord.User):
+    admin_id = str(interaction.user.id)
     if not interaction.user.guild_permissions.administrator:
-        await interaction.response.send_message("❌ Solo gli admin possono usare questo comando!", ephemeral=True)
+        await interaction.response.send_message(t(admin_id, "setup_pokeroom_admin_only"), ephemeral=True)
         return
     
     user_id = str(user.id)
@@ -808,16 +962,17 @@ async def grant_torture(interaction: discord.Interaction, user: discord.User):
     save_json(TORTURE_PERMS_FILE, torture_permissions)
     
     await interaction.response.send_message(
-        f"✅ {user.display_name} può ora usare `/poketorture`!",
+        t(admin_id, "grant_torture_success", user=user.display_name),
         ephemeral=True
     )
 
 # Comando per rimuovere permessi torture
-@bot.tree.command(name="revoke_torture", description="[ADMIN] Rimuovi il permesso di usare poketorture")
-@app_commands.describe(user="L'utente a cui rimuovere il permesso")
+@bot.tree.command(name="revoke_torture", description="Revoke torture")
+@app_commands.describe(user="User")
 async def revoke_torture(interaction: discord.Interaction, user: discord.User):
+    admin_id = str(interaction.user.id)
     if not interaction.user.guild_permissions.administrator:
-        await interaction.response.send_message("❌ Solo gli admin possono usare questo comando!", ephemeral=True)
+        await interaction.response.send_message(t(admin_id, "setup_pokeroom_admin_only"), ephemeral=True)
         return
     
     user_id = str(user.id)
@@ -825,12 +980,12 @@ async def revoke_torture(interaction: discord.Interaction, user: discord.User):
         del torture_permissions[user_id]
         save_json(TORTURE_PERMS_FILE, torture_permissions)
         await interaction.response.send_message(
-            f"✅ Permesso rimosso per {user.display_name}!",
+            t(admin_id, "revoke_torture_success", user=user.display_name),
             ephemeral=True
         )
     else:
         await interaction.response.send_message(
-            f"ℹ️ {user.display_name} non ha il permesso torture!",
+            t(admin_id, "revoke_torture_no_perm", user=user.display_name),
             ephemeral=True
         )
 
@@ -850,8 +1005,8 @@ async def perform_poke_cycle(channel, member, poker_name):
         print(f"❌ Errore durante il poke: {e}")
 
 # Comando poketorture - spam infinito
-@bot.tree.command(name="poketorture", description="[PERMESSO SPECIALE] Spam infinito di poke")
-@app_commands.describe(user="L'utente da torturare")
+@bot.tree.command(name="poketorture", description="Torture")
+@app_commands.describe(user="User")
 async def poketorture(interaction: discord.Interaction, user: discord.User):
     poker_id = str(interaction.user.id)
     target_id = str(user.id)
@@ -862,8 +1017,7 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
     
     if not has_permission:
         await interaction.response.send_message(
-            "❌ Non hai il permesso di usare questo comando!\n"
-            "Chiedi a un admin di concederti il permesso con `/grant_torture`",
+            t(poker_id, "torture_no_permission"),
             ephemeral=True
         )
         return
@@ -871,7 +1025,7 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
     # Verifica se c'è già una torture attiva su questo utente
     if target_id in active_tortures:
         await interaction.response.send_message(
-            f"⚠️ {user.display_name} è già sotto torture!",
+            t(poker_id, "torture_already_active", user=user.display_name),
             ephemeral=True
         )
         return
@@ -879,27 +1033,56 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
     # Trova il membro nel server
     member = interaction.guild.get_member(user.id)
     if not member:
-        await interaction.response.send_message(f"❌ {user.display_name} non è in questo server!", ephemeral=True)
+        await interaction.response.send_message(t(poker_id, "poke_user_not_in_server", user=user.display_name), ephemeral=True)
         return
     
     # Controlla se è in una voice channel
     if not member.voice or not member.voice.channel:
-        await interaction.response.send_message(f"❌ {user.display_name} non è in un canale vocale!", ephemeral=True)
+        await interaction.response.send_message(t(poker_id, "poke_user_not_in_voice", user=user.display_name), ephemeral=True)
         return
     
     target_channel = member.voice.channel
+    original_channel = target_channel
+    
+    # Ottieni i nomi da usare
+    poker_name = get_user_name(interaction.user)
+    target_name = get_user_name(user)
+    
+    # Controlla se ci sono altre persone nel canale
+    others_in_channel = len([m for m in target_channel.members if m.id != member.id]) > 0
+    
+    # Se ci sono altre persone, crea un canale temporaneo per la torture
+    temp_channel = None
+    if others_in_channel:
+        try:
+            # Crea un canale temporaneo privato per la torture
+            overwrites = {
+                interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
+                member: discord.PermissionOverwrite(view_channel=True, connect=True),
+                interaction.guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, move_members=True)
+            }
+            temp_channel = await interaction.guild.create_voice_channel(
+                name=f"💀 Torture Room - {member.display_name}",
+                category=target_channel.category,
+                overwrites=overwrites,
+                reason="Torture in canale privato per non disturbare gli altri"
+            )
+            # Sposta l'utente nel canale temporaneo
+            await member.move_to(temp_channel)
+            target_channel = temp_channel
+            print(f"🔀 {user.display_name} spostato in canale privato per torture")
+        except Exception as e:
+            print(f"⚠️  Non è stato possibile creare canale privato per torture: {e}")
     
     await interaction.response.send_message(
-        f"⚠️ **POKETORTURE ATTIVATA** su {user.display_name}!\n"
-        f"Usa `/stop_torture` per fermarla.",
+        t(poker_id, "torture_activated", user=target_name),
         ephemeral=True
     )
     
     # Invia notifica al target
     try:
         await user.send(
-            f"⚠️ **{interaction.user.display_name}** ha attivato la POKETORTURE su di te!\n"
-            f"Preparati... 😈"
+            t(target_id, "torture_dm_warning", poker=poker_name)
         )
     except:
         pass
@@ -910,7 +1093,7 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
         guild_lang = get_guild_language(interaction.guild.id)
         torturing_text = languages.get(guild_lang, {}).get("torturing", "torturing")
         try:
-            await interaction.guild.me.edit(nick=f"💀 {torturing_text} {user.display_name}")
+            await interaction.guild.me.edit(nick=f"💀 {torturing_text} {target_name}")
         except:
             pass
         
@@ -921,6 +1104,12 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
                     # Controlla se l'utente è ancora nel canale vocale
                     current_member = interaction.guild.get_member(user.id)
                     if not current_member or not current_member.voice or not current_member.voice.channel:
+                        print(f"🛑 {user.display_name} si è disconnesso - torture terminata automaticamente")
+                        # Notifica il target
+                        try:
+                            await user.send(t(target_id, "torture_disconnected_dm"))
+                        except:
+                            pass
                         break
                 
                     current_channel = current_member.voice.channel
@@ -933,6 +1122,16 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
                     for i in range(5):
                         if target_id not in active_tortures:
                             break
+                        
+                        # Verifica che l'utente sia ancora connesso
+                        check_member = interaction.guild.get_member(user.id)
+                        if not check_member or not check_member.voice or not check_member.voice.channel:
+                            print(f"⚠️ {user.display_name} si è disconnesso durante la torture")
+                            # Esci dal ciclo e termina la torture
+                            if target_id in active_tortures:
+                                del active_tortures[target_id]
+                            break
+                        
                         voice_client = await current_channel.connect()
                         await asyncio.sleep(0.3)
                         await voice_client.disconnect()
@@ -954,10 +1153,30 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
             if target_id in active_tortures:
                 del active_tortures[target_id]
             
+            # Ripristina il nome del bot
             try:
-                await interaction.guild.me.edit(nick="PokeBot")
-            except:
-                pass
+                await interaction.guild.me.edit(nick="Poke Bot")
+                print(f"🔄 Nome bot ripristinato a 'Poke Bot' dopo torture")
+            except Exception as e:
+                print(f"⚠️ Errore nel ripristinare nome bot: {e}")
+            
+            # Riporta l'utente nel canale originale se c'era un canale temporaneo
+            if temp_channel:
+                try:
+                    current_member = interaction.guild.get_member(user.id)
+                    if current_member and current_member.voice and current_member.voice.channel == temp_channel:
+                        await current_member.move_to(original_channel)
+                        print(f"🔙 {user.display_name} riportato nel canale originale")
+                except Exception as e:
+                    print(f"⚠️ Errore nello spostare l'utente: {e}")
+                
+                # Elimina il canale temporaneo
+                try:
+                    await asyncio.sleep(1)
+                    await temp_channel.delete(reason="Torture completata")
+                    print(f"🗑️  Torture Room eliminata")
+                except Exception as e:
+                    print(f"⚠️ Errore nell'eliminare canale: {e}")
             
             print(f"🛑 Torture terminata su {user.display_name} dopo {iteration} cicli")
     
@@ -966,8 +1185,8 @@ async def poketorture(interaction: discord.Interaction, user: discord.User):
     active_tortures[target_id] = task
 
 # Comando per fermare la torture
-@bot.tree.command(name="stop_torture", description="Ferma la poketorture su un utente")
-@app_commands.describe(user="L'utente su cui fermare la torture")
+@bot.tree.command(name="stop_torture", description="Stop torture")
+@app_commands.describe(user="User")
 async def stop_torture(interaction: discord.Interaction, user: discord.User):
     target_id = str(user.id)
     poker_id = str(interaction.user.id)
@@ -978,14 +1197,14 @@ async def stop_torture(interaction: discord.Interaction, user: discord.User):
     
     if not has_permission:
         await interaction.response.send_message(
-            "❌ Non hai il permesso di usare questo comando!",
+            t(poker_id, "torture_no_permission"),
             ephemeral=True
         )
         return
     
     if target_id not in active_tortures:
         await interaction.response.send_message(
-            f"ℹ️ {user.display_name} non è sotto torture!",
+            t(poker_id, "torture_not_active", user=user.display_name),
             ephemeral=True
         )
         return
@@ -995,14 +1214,17 @@ async def stop_torture(interaction: discord.Interaction, user: discord.User):
     del active_tortures[target_id]
     task.cancel()
     
+    poker_name = get_user_name(interaction.user)
+    target_name = get_user_name(user)
+    
     await interaction.response.send_message(
-        f"✅ Torture fermata su {user.display_name}!",
+        t(poker_id, "torture_stopped", user=target_name),
         ephemeral=True
     )
     
     # Notifica il target
     try:
-        await user.send(f"🛑 La torture è stata fermata da **{interaction.user.display_name}**!")
+        await user.send(t(target_id, "torture_stopped_dm", stopper=poker_name))
     except:
         pass
 

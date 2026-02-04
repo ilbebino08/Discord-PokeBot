@@ -34,6 +34,7 @@ env/
 # User data files (DO NOT commit sensitive data!)
 preferences.json
 poke_status.json
+nicknames.json
 poke_blocks.json
 torture_permissions.json
 user_languages.json
